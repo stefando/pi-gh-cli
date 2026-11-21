@@ -44,8 +44,14 @@ test('all tools retain codemode exposure, shared namespace and discovery guidanc
     assert.ok(tool.outputSchema, tool.name);
     assert.equal(Object.hasOwn(tool.parameters.properties, 'confirm'), false, tool.name);
   }
+  for (const tool of h.tools.values()) {
+    assert.ok(tool.annotations, `${tool.name} should declare tool annotations`);
+    assert.equal(tool.annotations.openWorldHint, true, tool.name);
+  }
   assert.equal(h.tools.get('gh_search').annotations.readOnlyHint, true);
   assert.equal(h.tools.get('gh_auth_status').annotations.readOnlyHint, true);
+  assert.equal(h.tools.get('gh_release').annotations.destructiveHint, true);
+  assert.equal(h.tools.get('gh_api').annotations.destructiveHint, true);
 });
 
 for (const name of ['gh_issue', 'gh_pr']) {

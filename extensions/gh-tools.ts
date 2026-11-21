@@ -787,6 +787,7 @@ export default function (pi: ExtensionAPI): void {
 		name: "gh_issue",
 		exposure: "codemode",
 		namespace: GH_NAMESPACE,
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
 		outputSchema: GhOutputSchema,
 		label: "GitHub issue",
 		description:
@@ -862,6 +863,7 @@ export default function (pi: ExtensionAPI): void {
 		name: "gh_pr",
 		exposure: "codemode",
 		namespace: GH_NAMESPACE,
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
 		outputSchema: GhOutputSchema,
 		label: "GitHub PR",
 		description:
@@ -982,6 +984,7 @@ export default function (pi: ExtensionAPI): void {
 		name: "gh_repo",
 		exposure: "codemode",
 		namespace: GH_NAMESPACE,
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
 		outputSchema: GhOutputSchema,
 		label: "GitHub repo",
 		description: "Structured GitHub repository operations via gh. Supports view/list/default/create/edit. Read actions run freely; mutation and destructive actions are confirmed in the TUI before execution.",
@@ -1054,6 +1057,7 @@ export default function (pi: ExtensionAPI): void {
 		name: "gh_run",
 		exposure: "codemode",
 		namespace: GH_NAMESPACE,
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
 		outputSchema: GhOutputSchema,
 		label: "GitHub Actions run",
 		description: "Structured GitHub Actions run operations via gh. Supports list/view/watch/rerun/cancel/download. Logs are tail-truncated; mutation and destructive actions are confirmed in the TUI before execution.",
@@ -1130,6 +1134,7 @@ export default function (pi: ExtensionAPI): void {
 		name: "gh_workflow",
 		exposure: "codemode",
 		namespace: GH_NAMESPACE,
+		annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
 		outputSchema: GhOutputSchema,
 		label: "GitHub workflow",
 		description: "Structured GitHub Actions workflow operations via gh. Supports list/view/run/enable/disable. Read actions run freely; mutation and destructive actions are confirmed in the TUI before execution.",
@@ -1174,6 +1179,7 @@ export default function (pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "gh_api",
+		annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
 		exposure: "codemode",
 		namespace: GH_NAMESPACE,
 		outputSchema: GhOutputSchema,
@@ -1216,6 +1222,7 @@ export default function (pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "gh_release",
+		annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
 		exposure: "codemode",
 		namespace: GH_NAMESPACE,
 		outputSchema: GhOutputSchema,
@@ -1300,6 +1307,7 @@ export default function (pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "gh_label",
+		annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
 		exposure: "codemode",
 		namespace: GH_NAMESPACE,
 		outputSchema: GhOutputSchema,
@@ -1354,10 +1362,10 @@ export default function (pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "gh_search",
+		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 		exposure: "codemode",
 		namespace: GH_NAMESPACE,
 		outputSchema: GhOutputSchema,
-		annotations: { readOnlyHint: true },
 		label: "GitHub search",
 		description: "Structured gh search wrapper across repos/issues/prs/code/commits. Read-only; uses gh --json fields where supported.",
 		promptSnippet: "Search GitHub via gh search (repos/issues/prs/code/commits).",
@@ -1401,6 +1409,7 @@ export default function (pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "gh_secret",
+		annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
 		exposure: "codemode",
 		namespace: GH_NAMESPACE,
 		outputSchema: GhOutputSchema,
@@ -1448,6 +1457,7 @@ export default function (pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "gh_variable",
+		annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
 		exposure: "codemode",
 		namespace: GH_NAMESPACE,
 		outputSchema: GhOutputSchema,
@@ -1494,6 +1504,7 @@ export default function (pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "gh_gist",
+		annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
 		exposure: "codemode",
 		namespace: GH_NAMESPACE,
 		outputSchema: GhOutputSchema,
@@ -1553,10 +1564,10 @@ export default function (pi: ExtensionAPI): void {
 
 	pi.registerTool({
 		name: "gh_auth_status",
+		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 		exposure: "codemode",
 		namespace: GH_NAMESPACE,
 		outputSchema: GhOutputSchema,
-		annotations: { readOnlyHint: true },
 		label: "GitHub auth status",
 		description: "Read-only gh auth status wrapper. Never shows tokens.",
 		promptSnippet: "Check gh authentication status without exposing tokens.",

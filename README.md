@@ -21,7 +21,7 @@ Or try without installing:
 pi -e git:github.com/stefando/pi-gh-cli@dev/gummi/gh-codemode
 ```
 
-Requires pi 1.5+, GitHub CLI (`gh auth login`) and [codemode enabled](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/cli.md#enable-codemode) — the tools are registered with `codemode` exposure, so the model reaches them from codemode scripts rather than as declared tools.
+Requires pi 1.6+, GitHub CLI (`gh auth login`) and [codemode enabled](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/cli.md#enable-codemode) — the tools are registered with `codemode` exposure, so the model reaches them from codemode scripts rather than as declared tools.
 
 ## How it works
 
@@ -149,6 +149,6 @@ For GitHub endpoints not covered by the specific tools, use `gh_api`.
 
 ## Development
 
-For local development, use Node **22.19.0+** (pi's minimum), then run `npm install --ignore-scripts`, `npm run check`, and `npm test`. No build or npm publishing is required; install this fork directly from GitHub using the command above.
+For local development, use Node **22.19.0+** (pi 1.6's minimum), then run `npm install --ignore-scripts`, `npm run check`, and `npm test`. No build or npm publishing is required; install this fork directly from GitHub using the command above.
 
 The tests cover registration, mutation gating, argv construction, structured results, truncation, field discovery, and search tokenization. Gate/execution tests mock the pi API and UI. Two offline tests exercise the installed gh parser/query serializer without API calls, browser launches, or real credentials; they skip if gh is absent.
