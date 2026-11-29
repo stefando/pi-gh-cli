@@ -110,3 +110,20 @@ test('truncated JSON cannot bypass the output limit through structured data', as
     if (output.fullOutputPath) await rm(dirname(output.fullOutputPath), { recursive: true, force: true });
   }
 });
+
+test('truncated output preserves bounded text and reports fullOutputError when temp dir fails', async () => {
+  const previousTmpdir = process.env.TMPDIR;
+  process.env.TMPDIR = '/nonexistent-pi-gh-cli-tmpdir';
+  try {
+    const h = harness({ stdout: 'x\n'.repeat(DEFAULT_MAX_BYTES) });
+    const result = await h.run('gh_api', { endpoint: 'repos/o/r/issues' });
+    const output = result.structuredContent;
+    assert.equal(output.truncated, true);
+    assert.equal('fullOutputPath' in output, false);
+    assert.ok(typeof output.fullOutputError === 'string' && output.fullOutputError.length > 0);
+    assert.match(output.text, /Could not save the full output:/);
+  } finally {
+    if (previousTmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmpdir;
+  }
+});

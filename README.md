@@ -21,7 +21,7 @@ Or try without installing:
 pi -e git:github.com/stefando/pi-gh-cli@dev/gummi/gh-codemode
 ```
 
-Requires pi 1.6+, GitHub CLI (`gh auth login`) and [codemode enabled](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/cli.md#enable-codemode) — the tools are registered with `codemode` exposure, so the model reaches them from codemode scripts rather than as declared tools.
+Requires pi 1.7+, GitHub CLI (`gh auth login`) and [codemode enabled](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/cli.md#enable-codemode) — the tools are registered with `codemode` exposure, so the model reaches them from codemode scripts rather than as declared tools.
 
 ## How it works
 

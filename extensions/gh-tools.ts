@@ -1,7 +1,16 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext, ToolNamespace } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionAPI,
+	ExtensionContext,
+	Theme,
+	ToolDefinition,
+	ToolNamespace,
+	ToolRenderResultOptions,
+} from "@earendil-works/pi-coding-agent";
+
+type GhRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
 import {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
@@ -579,6 +588,7 @@ const GhOutputSchema = Type.Object({
 	nextSuggested: Type.Array(Type.String()),
 	truncated: Type.Boolean(),
 	fullOutputPath: Type.Optional(Type.String()),
+	fullOutputError: Type.Optional(Type.String({ description: "Why full output could not be saved when truncated." })),
 	stderr: Type.Optional(Type.String({ description: "Bounded stderr, if any." })),
 });
 
@@ -594,7 +604,7 @@ function finalizeResult(result: GhResult) {
 	const structuredContent: {
 		data?: JsonData; text?: string; exitCode: number; actionClass: string;
 		warnings: string[]; nextSuggested: string[]; truncated: boolean;
-		fullOutputPath?: string; stderr?: string;
+		fullOutputPath?: string; fullOutputError?: string; stderr?: string;
 	} = {
 		exitCode: typeof details.exitCode === "number" ? details.exitCode : 0,
 		actionClass: String(details.actionClass ?? "github_mutation"),
@@ -607,6 +617,7 @@ function finalizeResult(result: GhResult) {
 		structuredContent.text = result.content[0].text;
 	}
 	if (typeof details.fullOutputPath === "string") structuredContent.fullOutputPath = details.fullOutputPath;
+	if (typeof details.fullOutputError === "string") structuredContent.fullOutputError = details.fullOutputError;
 	if (typeof details.stderr === "string") {
 		structuredContent.stderr = truncateTail(details.stderr, { maxLines: DEFAULT_MAX_LINES, maxBytes: DEFAULT_MAX_BYTES }).content;
 	}
@@ -617,6 +628,11 @@ function finalizeResult(result: GhResult) {
 	];
 	if (advisory.length) result.content[0].text += `\n\n${advisory.join("\n")}`;
 	return { ...result, structuredContent };
+}
+
+function combineSignals(a?: AbortSignal, b?: AbortSignal): AbortSignal | undefined {
+	if (a && b) return AbortSignal.any([a, b]);
+	return a ?? b;
 }
 
 async function formatResult(
@@ -648,14 +664,22 @@ async function formatResult(
 	};
 
 	if (truncation.truncated) {
-		const dir = await mkdtemp(join(tmpdir(), "pi-gh-"));
-		const fullOutputPath = join(dir, "output.txt");
-		await writeFile(fullOutputPath, text, "utf8");
 		details.truncation = truncation;
-		details.fullOutputPath = fullOutputPath;
+		let fullOutputNote: string;
+		try {
+			const dir = await mkdtemp(join(tmpdir(), "pi-gh-"));
+			const fullOutputPath = join(dir, "output.txt");
+			await writeFile(fullOutputPath, text, "utf8");
+			details.fullOutputPath = fullOutputPath;
+			fullOutputNote = `Full output saved to: ${fullOutputPath}`;
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			details.fullOutputError = message;
+			fullOutputNote = `Could not save the full output: ${message}`;
+		}
 		resultText += `\n\n[Output truncated: showing ${truncation.outputLines} of ${truncation.totalLines} lines`;
 		resultText += ` (${formatSize(truncation.outputBytes)} of ${formatSize(truncation.totalBytes)}).`;
-		resultText += ` Full output saved to: ${fullOutputPath}]`;
+		resultText += ` ${fullOutputNote}]`;
 	}
 
 	return { content: [{ type: "text", text: resultText }], details };
@@ -665,11 +689,11 @@ async function execGh(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	args: string[],
-	options: { timeout?: number; mode?: "head" | "tail"; limit?: number } = {},
+	options: { timeout?: number; mode?: "head" | "tail"; limit?: number; signal?: AbortSignal } = {},
 ) {
 	const result = await pi.exec("gh", args, {
 		cwd: ctx.cwd,
-		signal: ctx.signal,
+		signal: combineSignals(options.signal, ctx.signal),
 		timeout: options.timeout ?? COMMON_TIMEOUT_MS,
 	});
 	if (result.code !== 0) {
@@ -699,13 +723,23 @@ const DISCOVERY_ACTIONS: Record<string, readonly string[]> = {
 	search: ["repos", "issues", "prs", "code", "commits"],
 };
 
-async function discoverFields(pi: ExtensionAPI, ctx: ExtensionContext, resource: string, action: string) {
+async function discoverFields(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	resource: string,
+	action: string,
+	signal?: AbortSignal,
+) {
 	if (!DISCOVERY_ACTIONS[resource]?.includes(action)) {
 		throw new Error(`JSON field discovery is not supported for gh ${resource} ${action}. Choose a command with --json support.`);
 	}
 	// Bare --json must be last. Do not forward jq, query tokens, targets, or operation flags.
 	const args = [resource, action, "--json"];
-	const result = await pi.exec("gh", args, { cwd: ctx.cwd, signal: ctx.signal, timeout: COMMON_TIMEOUT_MS });
+	const result = await pi.exec("gh", args, {
+		cwd: ctx.cwd,
+		signal: combineSignals(signal, ctx.signal),
+		timeout: COMMON_TIMEOUT_MS,
+	});
 	const diagnostic = result.stderr.trim() || result.stdout.trim();
 	const match = /^Specify one or more comma-separated fields for `--json`:\r?\n((?:[ \t]+[A-Za-z][A-Za-z0-9_]*\r?\n?)+)$/.exec(diagnostic);
 	if (result.code !== 1 || !match) {
@@ -722,11 +756,11 @@ async function execGhAllowNonzero(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	args: string[],
-	options: { timeout?: number; mode?: "head" | "tail" } = {},
+	options: { timeout?: number; mode?: "head" | "tail"; signal?: AbortSignal } = {},
 ) {
 	const result = await pi.exec("gh", args, {
 		cwd: ctx.cwd,
-		signal: ctx.signal,
+		signal: combineSignals(options.signal, ctx.signal),
 		timeout: options.timeout ?? COMMON_TIMEOUT_MS,
 	});
 	const formatted = await formatResult(result.stdout, result.stderr, args, options.mode);
@@ -735,26 +769,50 @@ async function execGhAllowNonzero(
 }
 
 function renderGhCall(name: string, action: string | undefined, target?: string) {
-	return (theme: any) => {
+	return (theme: Theme, context: GhRenderContext) => {
+		const component = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
 		let text = theme.fg("toolTitle", theme.bold(name));
 		if (action) text += " " + theme.fg("accent", action);
 		if (target !== undefined) text += " " + theme.fg("muted", String(target));
-		return new Text(text, 0, 0);
+		component.setText(text);
+		return component;
 	};
 }
 
-function renderGhResult(result: any, { expanded, isPartial }: any, theme: any) {
-	if (isPartial) return new Text(theme.fg("warning", "running gh..."), 0, 0);
+function renderGhResult(
+	result: { content: Array<{ type: string; text?: string }>; details?: unknown },
+	{ expanded, isPartial }: ToolRenderResultOptions,
+	theme: Theme,
+	context: GhRenderContext,
+) {
+	const component = (context.lastComponent as Text | undefined) ?? new Text("", 0, 0);
+	if (isPartial) {
+		component.setText(theme.fg("warning", "running gh..."));
+		return component;
+	}
 	const details = result.details as Record<string, unknown> | undefined;
 	const command = Array.isArray(details?.command) ? (details.command as string[]).join(" ") : "gh";
-	let text = theme.fg("success", command);
+	const duration = context.durationMs !== undefined ? theme.fg("dim", ` (${context.durationMs} ms)`) : "";
+	let text = theme.fg(context.isError ? "error" : "success", command) + duration;
 	if (details?.truncation) text += theme.fg("warning", " (truncated)");
-	if (expanded) {
-		const content = result.content?.[0];
-		if (content?.type === "text") text += "\n" + theme.fg("dim", content.text.split("\n").slice(0, 30).join("\n"));
-		if (details?.fullOutputPath) text += "\n" + theme.fg("muted", `Full output: ${details.fullOutputPath}`);
+	const content = result.content?.[0];
+	const bodyText = content?.type === "text" && typeof content.text === "string" ? content.text : "";
+	if (expanded || context.isError) {
+		if (bodyText) {
+			const lines = bodyText.split("\n");
+			const preview = expanded ? lines : lines.slice(0, 30);
+			text += "\n" + theme.fg(context.isError ? "error" : "dim", preview.join("\n"));
+		}
+		if (typeof details?.fullOutputPath === "string") {
+			text += "\n" + theme.fg("muted", `Full output: ${details.fullOutputPath}`);
+		} else if (typeof details?.fullOutputError === "string") {
+			text += "\n" + theme.fg("warning", `Could not save the full output: ${details.fullOutputError}`);
+		}
+	} else if (bodyText) {
+		text += "\n" + theme.fg("muted", context.keyHint("app.tools.expand", "to expand"));
 	}
-	return new Text(text, 0, 0);
+	component.setText(text);
+	return component;
 }
 
 export default function (pi: ExtensionAPI): void {
@@ -779,7 +837,10 @@ export default function (pi: ExtensionAPI): void {
 			cls === "destructive" ? "Destructive GitHub operation" :
 			cls === "local_mutation" ? "Local repository change" :
 			"GitHub mutation";
-		const ok = await ctx.ui.confirm(title, `Allow: ${summary}\n\n${confirmationOptions(event.toolName, input)}`, { signal: ctx.signal });
+		const ok = await ctx.ui.confirm(title, `Allow: ${summary}\n\n${confirmationOptions(event.toolName, input)}`, {
+			signal: ctx.signal,
+			blockedKind: "permission",
+		});
 		if (!ok) return { block: true, reason: `User declined: ${summary}` };
 	});
 
@@ -799,8 +860,8 @@ export default function (pi: ExtensionAPI): void {
 			"Only invoke state-changing gh_issue actions when user explicitly requested that GitHub change.",
 		],
 		parameters: GhIssueParams,
-		async execute(_id, params: GhIssueParamsT, _signal, _onUpdate, ctx) {
-			if (params.fields === "*") return discoverFields(pi, ctx, "issue", params.action);
+		async execute(_id, params: GhIssueParamsT, signal, _onUpdate, ctx) {
+			if (params.fields === "*") return discoverFields(pi, ctx, "issue", params.action, signal);
 			const args = ["issue", params.action.replace("_", "-")];
 			addRepo(args, params.repo);
 			switch (params.action) {
@@ -849,12 +910,12 @@ export default function (pi: ExtensionAPI): void {
 					if (params.body) args.push("--comment", params.body);
 					break;
 			}
-			const result = await execGh(pi, ctx, args, { limit: params.limit });
+			const result = await execGh(pi, ctx, args, { limit: params.limit, signal });
 			enrichEnvelope(result, { action: params.action, repo: params.repo });
 			return finalizeResult(result);
 		},
-		renderCall(args: Partial<GhIssueParamsT>, theme) {
-			return renderGhCall("gh_issue", args.action, args.number)(theme);
+		renderCall(args: Partial<GhIssueParamsT>, theme, context) {
+			return renderGhCall("gh_issue", args.action, args.number)(theme, context);
 		},
 		renderResult: renderGhResult,
 	});
@@ -875,8 +936,8 @@ export default function (pi: ExtensionAPI): void {
 			"Only invoke state-changing gh_pr actions when user explicitly requested that GitHub or checkout change.",
 		],
 		parameters: GhPrParams,
-		async execute(_id, params: GhPrParamsT, _signal, _onUpdate, ctx) {
-			if (params.fields === "*") return discoverFields(pi, ctx, "pr", params.action);
+		async execute(_id, params: GhPrParamsT, signal, _onUpdate, ctx) {
+			if (params.fields === "*") return discoverFields(pi, ctx, "pr", params.action, signal);
 			const sub = params.action.replace("_", "-");
 			const args = ["pr", sub];
 			addRepo(args, params.repo);
@@ -970,12 +1031,12 @@ export default function (pi: ExtensionAPI): void {
 			if (params.action === "merge" && !params.matchHeadCommit) {
 				nextSuggested.push("For race-safe merges, pass matchHeadCommit=<headRefOid> from prior view");
 			}
-			const result = await execGh(pi, ctx, args, { mode: params.action === "diff" ? "tail" : "head", limit: params.limit });
+			const result = await execGh(pi, ctx, args, { mode: params.action === "diff" ? "tail" : "head", limit: params.limit, signal });
 			enrichEnvelope(result, { action: params.action, repo: params.repo, nextSuggested });
 			return finalizeResult(result);
 		},
-		renderCall(args: Partial<GhPrParamsT>, theme) {
-			return renderGhCall("gh_pr", args.action, args.number)(theme);
+		renderCall(args: Partial<GhPrParamsT>, theme, context) {
+			return renderGhCall("gh_pr", args.action, args.number)(theme, context);
 		},
 		renderResult: renderGhResult,
 	});
@@ -991,8 +1052,8 @@ export default function (pi: ExtensionAPI): void {
 		promptSnippet: "Structured GitHub repository operations via gh.",
 		promptGuidelines: ["Use gh_repo instead of bash gh repo commands for repository metadata and settings."],
 		parameters: GhRepoParams,
-		async execute(_id, params: GhRepoParamsT, _signal, _onUpdate, ctx) {
-			if (params.fields === "*") return discoverFields(pi, ctx, "repo", params.action);
+		async execute(_id, params: GhRepoParamsT, signal, _onUpdate, ctx) {
+			if (params.fields === "*") return discoverFields(pi, ctx, "repo", params.action, signal);
 			const args = ["repo", params.action === "default" ? "set-default" : params.action];
 			switch (params.action) {
 				case "view":
@@ -1043,12 +1104,12 @@ export default function (pi: ExtensionAPI): void {
 					if (params.deleteBranchOnMerge) args.push("--delete-branch-on-merge");
 					break;
 			}
-			const result = await execGh(pi, ctx, args, { limit: params.limit });
+			const result = await execGh(pi, ctx, args, { limit: params.limit, signal });
 			enrichEnvelope(result, { action: params.action, repo: params.repo });
 			return finalizeResult(result);
 		},
-		renderCall(args: Partial<GhRepoParamsT>, theme) {
-			return renderGhCall("gh_repo", args.action, args.repo)(theme);
+		renderCall(args: Partial<GhRepoParamsT>, theme, context) {
+			return renderGhCall("gh_repo", args.action, args.repo)(theme, context);
 		},
 		renderResult: renderGhResult,
 	});
@@ -1064,8 +1125,8 @@ export default function (pi: ExtensionAPI): void {
 		promptSnippet: "Structured GitHub Actions run operations via gh.",
 		promptGuidelines: ["Use gh_run for Actions run lists, failed logs, reruns, and cancellation."],
 		parameters: GhRunParams,
-		async execute(_id, params: GhRunParamsT, _signal, _onUpdate, ctx) {
-			if (params.fields === "*") return discoverFields(pi, ctx, "run", params.action);
+		async execute(_id, params: GhRunParamsT, signal, _onUpdate, ctx) {
+			if (params.fields === "*") return discoverFields(pi, ctx, "run", params.action, signal);
 			const args = ["run", params.action];
 			addRepo(args, params.repo);
 			switch (params.action) {
@@ -1120,12 +1181,13 @@ export default function (pi: ExtensionAPI): void {
 				timeout: COMMON_TIMEOUT_MS,
 				mode: params.log || params.logFailed || params.action === "watch" ? "tail" : "head",
 				limit: params.limit,
+				signal,
 			});
 			enrichEnvelope(result, { action: params.action, repo: params.repo, nextSuggested });
 			return finalizeResult(result);
 		},
-		renderCall(args: Partial<GhRunParamsT>, theme) {
-			return renderGhCall("gh_run", args.action, args.runId)(theme);
+		renderCall(args: Partial<GhRunParamsT>, theme, context) {
+			return renderGhCall("gh_run", args.action, args.runId)(theme, context);
 		},
 		renderResult: renderGhResult,
 	});
@@ -1141,8 +1203,8 @@ export default function (pi: ExtensionAPI): void {
 		promptSnippet: "Structured GitHub workflow operations via gh.",
 		promptGuidelines: ["Use gh_workflow for listing, viewing, dispatching, enabling, and disabling Actions workflows."],
 		parameters: GhWorkflowParams,
-		async execute(_id, params: GhWorkflowParamsT, _signal, _onUpdate, ctx) {
-			if (params.fields === "*") return discoverFields(pi, ctx, "workflow", params.action);
+		async execute(_id, params: GhWorkflowParamsT, signal, _onUpdate, ctx) {
+			if (params.fields === "*") return discoverFields(pi, ctx, "workflow", params.action, signal);
 			const args = ["workflow", params.action];
 			addRepo(args, params.repo);
 			switch (params.action) {
@@ -1167,12 +1229,12 @@ export default function (pi: ExtensionAPI): void {
 					args.push(targetText(params.workflow));
 					break;
 			}
-			const result = await execGh(pi, ctx, args, { mode: "head", limit: params.limit });
+			const result = await execGh(pi, ctx, args, { mode: "head", limit: params.limit, signal });
 			enrichEnvelope(result, { action: params.action, repo: params.repo });
 			return finalizeResult(result);
 		},
-		renderCall(args: Partial<GhWorkflowParamsT>, theme) {
-			return renderGhCall("gh_workflow", args.action, args.workflow)(theme);
+		renderCall(args: Partial<GhWorkflowParamsT>, theme, context) {
+			return renderGhCall("gh_workflow", args.action, args.workflow)(theme, context);
 		},
 		renderResult: renderGhResult,
 	});
@@ -1192,7 +1254,7 @@ export default function (pi: ExtensionAPI): void {
 			"Prefer read-only GET requests unless user explicitly requested a GitHub mutation.",
 		],
 		parameters: GhApiParams,
-		async execute(_id, params: GhApiParamsT, _signal, _onUpdate, ctx) {
+		async execute(_id, params: GhApiParamsT, signal, _onUpdate, ctx) {
 			const method = params.method ?? "GET";
 			const args = ["api", params.endpoint, "--method", method];
 			if (params.hostname) args.push("--hostname", params.hostname);
@@ -1204,7 +1266,7 @@ export default function (pi: ExtensionAPI): void {
 			addKv(args, "--raw-field", params.rawField);
 			for (const header of params.header ?? []) args.push("--header", `${header.key}:${header.value}`);
 			addRepeated(args, "--preview", params.preview);
-			const result = await execGh(pi, ctx, args);
+			const result = await execGh(pi, ctx, args, { signal });
 			const warnings: string[] = [];
 			if (method !== "GET") warnings.push("gh_api mutation bypasses higher-level safety; verify endpoint and payload.");
 			if (!params.paginate && method === "GET" && !params.endpoint.includes("?")) {
@@ -1214,8 +1276,8 @@ export default function (pi: ExtensionAPI): void {
 			if (warnings.length) result.details.warnings = warnings;
 			return finalizeResult(result);
 		},
-		renderCall(args: Partial<GhApiParamsT>, theme) {
-			return renderGhCall("gh_api", args.method ?? "GET", args.endpoint)(theme);
+		renderCall(args: Partial<GhApiParamsT>, theme, context) {
+			return renderGhCall("gh_api", args.method ?? "GET", args.endpoint)(theme, context);
 		},
 		renderResult: renderGhResult,
 	});
@@ -1234,8 +1296,8 @@ export default function (pi: ExtensionAPI): void {
 			"Always pass repo for release mutations.",
 		],
 		parameters: GhReleaseParams,
-		async execute(_id, params: GhReleaseParamsT, _signal, _onUpdate, ctx) {
-			if (params.fields === "*") return discoverFields(pi, ctx, "release", params.action);
+		async execute(_id, params: GhReleaseParamsT, signal, _onUpdate, ctx) {
+			if (params.fields === "*") return discoverFields(pi, ctx, "release", params.action, signal);
 			const sub = params.action;
 			const args = ["release", sub];
 			addRepo(args, params.repo);
@@ -1295,12 +1357,12 @@ export default function (pi: ExtensionAPI): void {
 					if (params.clobber) args.push("--clobber");
 					break;
 			}
-			const result = await execGh(pi, ctx, args, { limit: params.limit });
+			const result = await execGh(pi, ctx, args, { limit: params.limit, signal });
 			enrichEnvelope(result, { action: sub, repo: params.repo });
 			return finalizeResult(result);
 		},
-		renderCall(args: Partial<GhReleaseParamsT>, theme) {
-			return renderGhCall("gh_release", args.action, args.tag)(theme);
+		renderCall(args: Partial<GhReleaseParamsT>, theme, context) {
+			return renderGhCall("gh_release", args.action, args.tag)(theme, context);
 		},
 		renderResult: renderGhResult,
 	});
@@ -1316,8 +1378,8 @@ export default function (pi: ExtensionAPI): void {
 		promptSnippet: "Structured GitHub label operations via gh.",
 		promptGuidelines: ["Use gh_label for label CRUD; do not parse human gh label list output."],
 		parameters: GhLabelParams,
-		async execute(_id, params: GhLabelParamsT, _signal, _onUpdate, ctx) {
-			if (params.fields === "*") return discoverFields(pi, ctx, "label", params.action);
+		async execute(_id, params: GhLabelParamsT, signal, _onUpdate, ctx) {
+			if (params.fields === "*") return discoverFields(pi, ctx, "label", params.action, signal);
 			const args = ["label", params.action];
 			addRepo(args, params.repo);
 			switch (params.action) {
@@ -1350,12 +1412,12 @@ export default function (pi: ExtensionAPI): void {
 					if (params.force) args.push("--force");
 					break;
 			}
-			const result = await execGh(pi, ctx, args, { limit: params.limit });
+			const result = await execGh(pi, ctx, args, { limit: params.limit, signal });
 			enrichEnvelope(result, { action: params.action, repo: params.repo });
 			return finalizeResult(result);
 		},
-		renderCall(args: Partial<GhLabelParamsT>, theme) {
-			return renderGhCall("gh_label", args.action, args.name)(theme);
+		renderCall(args: Partial<GhLabelParamsT>, theme, context) {
+			return renderGhCall("gh_label", args.action, args.name)(theme, context);
 		},
 		renderResult: renderGhResult,
 	});
@@ -1364,6 +1426,7 @@ export default function (pi: ExtensionAPI): void {
 		name: "gh_search",
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 		exposure: "codemode",
+		executionMode: "parallel",
 		namespace: GH_NAMESPACE,
 		outputSchema: GhOutputSchema,
 		label: "GitHub search",
@@ -1374,8 +1437,8 @@ export default function (pi: ExtensionAPI): void {
 			"Code search may require additional scopes; quote the full query string.",
 		],
 		parameters: GhSearchParams,
-		async execute(_id, params: GhSearchParamsT, _signal, _onUpdate, ctx) {
-			if (params.fields === "*") return discoverFields(pi, ctx, "search", params.scope);
+		async execute(_id, params: GhSearchParamsT, signal, _onUpdate, ctx) {
+			if (params.fields === "*") return discoverFields(pi, ctx, "search", params.scope, signal);
 			const args = ["search", params.scope];
 			addLimit(args, params.limit);
 			addRepeated(args, "--owner", params.owner);
@@ -1397,12 +1460,12 @@ export default function (pi: ExtensionAPI): void {
 			if (params.scope !== "code") addJson(args, params.fields, fallback, params.jq);
 			// `--` separates query tokens from flags so negative qualifiers (-label:wontfix) are not parsed as flags.
 			args.push("--", ...tokenizeQuery(params.query));
-			const result = await execGh(pi, ctx, args, { limit: params.limit });
+			const result = await execGh(pi, ctx, args, { limit: params.limit, signal });
 			enrichEnvelope(result, { action: "search", warnings: params.scope === "code" ? ["Code search has separate rate limits and may need extra scopes."] : undefined });
 			return finalizeResult(result);
 		},
-		renderCall(args: Partial<GhSearchParamsT>, theme) {
-			return renderGhCall("gh_search", args.scope, args.query)(theme);
+		renderCall(args: Partial<GhSearchParamsT>, theme, context) {
+			return renderGhCall("gh_search", args.scope, args.query)(theme, context);
 		},
 		renderResult: renderGhResult,
 	});
@@ -1421,7 +1484,7 @@ export default function (pi: ExtensionAPI): void {
 			"For org secrets pass scope=organization and org. For env secrets pass scope=environment and env.",
 		],
 		parameters: GhSecretParams,
-		async execute(_id, params: GhSecretParamsT, _signal, _onUpdate, ctx) {
+		async execute(_id, params: GhSecretParamsT, signal, _onUpdate, ctx) {
 			const args = ["secret", params.action];
 			addRepo(args, params.repo);
 			if (params.scope === "organization" && params.org) args.push("--org", params.org);
@@ -1445,12 +1508,12 @@ export default function (pi: ExtensionAPI): void {
 					args.push(params.name);
 					break;
 			}
-			const result = await execGh(pi, ctx, args);
+			const result = await execGh(pi, ctx, args, { signal });
 			enrichEnvelope(result, { action: params.action, repo: params.repo, warnings: ["Secret values cannot be read back via gh."] });
 			return finalizeResult(result);
 		},
-		renderCall(args: Partial<GhSecretParamsT>, theme) {
-			return renderGhCall("gh_secret", args.action, args.name)(theme);
+		renderCall(args: Partial<GhSecretParamsT>, theme, context) {
+			return renderGhCall("gh_secret", args.action, args.name)(theme, context);
 		},
 		renderResult: renderGhResult,
 	});
@@ -1465,7 +1528,7 @@ export default function (pi: ExtensionAPI): void {
 		description: "Structured GitHub Actions variable operations via gh. Supports list/get/set/delete.",
 		promptSnippet: "Structured GitHub variable operations via gh.",
 		parameters: GhVariableParams,
-		async execute(_id, params: GhVariableParamsT, _signal, _onUpdate, ctx) {
+		async execute(_id, params: GhVariableParamsT, signal, _onUpdate, ctx) {
 			const args = ["variable", params.action];
 			addRepo(args, params.repo);
 			if (params.scope === "organization" && params.org) args.push("--org", params.org);
@@ -1492,12 +1555,12 @@ export default function (pi: ExtensionAPI): void {
 					args.push(params.name);
 					break;
 			}
-			const result = await execGh(pi, ctx, args);
+			const result = await execGh(pi, ctx, args, { signal });
 			enrichEnvelope(result, { action: params.action, repo: params.repo });
 			return finalizeResult(result);
 		},
-		renderCall(args: Partial<GhVariableParamsT>, theme) {
-			return renderGhCall("gh_variable", args.action, args.name)(theme);
+		renderCall(args: Partial<GhVariableParamsT>, theme, context) {
+			return renderGhCall("gh_variable", args.action, args.name)(theme, context);
 		},
 		renderResult: renderGhResult,
 	});
@@ -1512,8 +1575,8 @@ export default function (pi: ExtensionAPI): void {
 		description: "Structured GitHub gist operations via gh. Supports list/view/create/edit/delete/clone. Read actions run freely; mutation and destructive actions are confirmed in the TUI before execution.",
 		promptSnippet: "Structured GitHub gist operations via gh.",
 		parameters: GhGistParams,
-		async execute(_id, params: GhGistParamsT, _signal, _onUpdate, ctx) {
-			if (params.fields === "*") return discoverFields(pi, ctx, "gist", params.action);
+		async execute(_id, params: GhGistParamsT, signal, _onUpdate, ctx) {
+			if (params.fields === "*") return discoverFields(pi, ctx, "gist", params.action, signal);
 			const args = ["gist", params.action];
 			switch (params.action) {
 				case "list":
@@ -1552,12 +1615,12 @@ export default function (pi: ExtensionAPI): void {
 					if (params.dir) args.push(params.dir);
 					break;
 			}
-			const result = await execGh(pi, ctx, args, { limit: params.limit });
+			const result = await execGh(pi, ctx, args, { limit: params.limit, signal });
 			enrichEnvelope(result, { action: params.action });
 			return finalizeResult(result);
 		},
-		renderCall(args: Partial<GhGistParamsT>, theme) {
-			return renderGhCall("gh_gist", args.action, args.id)(theme);
+		renderCall(args: Partial<GhGistParamsT>, theme, context) {
+			return renderGhCall("gh_gist", args.action, args.id)(theme, context);
 		},
 		renderResult: renderGhResult,
 	});
@@ -1566,6 +1629,7 @@ export default function (pi: ExtensionAPI): void {
 		name: "gh_auth_status",
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 		exposure: "codemode",
+		executionMode: "parallel",
 		namespace: GH_NAMESPACE,
 		outputSchema: GhOutputSchema,
 		label: "GitHub auth status",
@@ -1575,16 +1639,16 @@ export default function (pi: ExtensionAPI): void {
 			hostname: Type.Optional(Type.String()),
 			active: Type.Optional(Type.Boolean({ description: "Show active account only." })),
 		}),
-		async execute(_id, params: { hostname?: string; active?: boolean }, _signal, _onUpdate, ctx) {
+		async execute(_id, params: { hostname?: string; active?: boolean }, signal, _onUpdate, ctx) {
 			const args = ["auth", "status"];
 			if (params.hostname) args.push("--hostname", params.hostname);
 			if (params.active) args.push("--active");
-			const result = await execGhAllowNonzero(pi, ctx, args);
+			const result = await execGhAllowNonzero(pi, ctx, args, { signal });
 			result.details.actionClass = "read";
 			return finalizeResult(result);
 		},
-		renderCall(_args, theme) {
-			return renderGhCall("gh_auth_status", undefined)(theme);
+		renderCall(_args, theme, context) {
+			return renderGhCall("gh_auth_status", undefined)(theme, context);
 		},
 		renderResult: renderGhResult,
 	});

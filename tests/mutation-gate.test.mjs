@@ -54,6 +54,7 @@ test('merge dialog includes consequential flags and abort signal', async () => {
   await h.call('gh_pr', { action: 'merge', repo: 'o/r', number: '42', mergeMethod: 'squash', admin: true, deleteBranch: true, matchHeadCommit: 'abc' });
   for (const fragment of ['o/r', '42', 'squash', 'admin', 'deleteBranch', 'abc']) assert.ok(h.prompts[0].message.includes(fragment));
   assert.equal(h.prompts[0].options.signal, h.ctx.signal);
+  assert.equal(h.prompts[0].options.blockedKind, 'permission');
 });
 
 test('organization and environment scope is explicit and secret body never appears', async () => {

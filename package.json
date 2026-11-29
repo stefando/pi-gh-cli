@@ -1,6 +1,6 @@
 {
   "name": "pi-gh-cli",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Structured GitHub CLI tools for Pi agents",
   "keywords": [
     "pi-package",
@@ -41,12 +41,12 @@
     "changelogPath": "./CHANGELOG.md"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.6.0",
-    "@earendil-works/pi-tui": "^1.6.0",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@earendil-works/pi-tui": "^1.7.0",
     "typebox": "^1.4.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "typebox": "1.4.7",
     "typescript": "^7.0.2"
   }

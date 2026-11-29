@@ -147,3 +147,51 @@ test('ordinary list below the limit does not claim truncation', async () => {
   assert.equal(result.truncated, false);
   assert.deepEqual(result.warnings, []);
 });
+
+test('read-only tools declare parallel executionMode and renderers reuse lastComponent', () => {
+  const h = harness();
+  assert.equal(h.tools.get('gh_search').executionMode, 'parallel');
+  assert.equal(h.tools.get('gh_auth_status').executionMode, 'parallel');
+
+  const theme = { fg: (_r, text) => text, bold: (text) => text };
+  const ghPr = h.tools.get('gh_pr');
+  const c1 = ghPr.renderCall({ action: 'view', number: '42' }, theme, { lastComponent: undefined });
+  const c2 = ghPr.renderCall({ action: 'list' }, theme, { lastComponent: c1 });
+  assert.equal(c1, c2);
+  assert.match(c2.render(80).join('\n'), /gh_pr list/);
+
+  const r1 = ghPr.renderResult(
+    { content: [{ type: 'text', text: 'line 1' }], details: { command: ['gh', 'pr', 'list'] } },
+    { expanded: false, isPartial: false },
+    theme,
+    { lastComponent: undefined, isError: false, durationMs: 15, keyHint: (_k, d) => `ctrl+o ${d}` },
+  );
+  const r2 = ghPr.renderResult(
+    { content: [{ type: 'text', text: 'boom' }], details: { command: ['gh', 'pr', 'list'], fullOutputError: 'ENOSPC' } },
+    { expanded: false, isPartial: false },
+    theme,
+    { lastComponent: r1, isError: true, durationMs: 20, keyHint: (_k, d) => `ctrl+o ${d}` },
+  );
+  assert.equal(r1, r2);
+  assert.match(r2.render(120).join('\n'), /boom/);
+  assert.match(r2.render(120).join('\n'), /Could not save the full output: ENOSPC/);
+});
+
+test('execute forwards tool AbortSignal alongside ctx.signal to pi.exec', async () => {
+  const seen = [];
+  const tools = new Map();
+  register({
+    registerTool(tool) { tools.set(tool.name, tool); },
+    on() {},
+    async exec(_cmd, _args, opts) { seen.push(opts.signal); return { code: 0, stdout: '[]', stderr: '' }; },
+  });
+  const toolController = new AbortController();
+  const ctxController = new AbortController();
+  await tools.get('gh_issue').execute('1', { action: 'list' }, toolController.signal, undefined, {
+    cwd: process.cwd(),
+    signal: ctxController.signal,
+  });
+  assert.equal(seen[0].aborted, false);
+  toolController.abort();
+  assert.equal(seen[0].aborted, true);
+});
