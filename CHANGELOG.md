@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Validated against Pi 1.8.0 (lockfile peers `@earendil-works/pi-coding-agent` and `@earendil-works/pi-tui` updated to 1.8.0). No code changes were needed: the extension does not use `getShellConfig()`, `SessionManager.open()`, or the OpenRouter image APIs that 1.8.0 changed.
+
 ## [0.4.0] - 2026-11-29
 
 ### Changed
